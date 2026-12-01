@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from lumi_hipotesis_latentes import _cliente_privado
+from lumi_verificadores import evaluar_evidencias_biograficas
 
 
 # Los pares son posibilidades, no características atribuidas de antemano.
@@ -208,8 +209,55 @@ async def registrar_observacion_historica(evaluacion: dict | None, interaccion_i
         return False
 
 
+
+async def registrar_evidencias_biograficas(
+    fuentes: str, respuesta: str, info: dict | None,
+    interaccion_id: str, decision_id: str | None = None,
+) -> int:
+    """Evalúa hechos observables y registra pares opuestos sin premiar reflexiones.
+
+    El verificador local calcula el resultado; no se leen campos de autoevaluación
+    del JSON generado por Gemini. No toca CIC ni memorias_vectoriales.
+    """
+    if not personalidad_habilitada():
+        return 0
+    verificadas = evaluar_evidencias_biograficas(fuentes, respuesta, info)
+    if not verificadas:
+        return 0
+    instante = datetime.now(timezone.utc).isoformat()
+    filas = []
+    for observacion in verificadas:
+        rasgo = observacion['rasgo']
+        opuesto = OPUESTOS[rasgo]
+        comun = {
+            'decision_id': decision_id,
+            'contexto': observacion['contexto'],
+            'validador': observacion['validador'],
+            'evidencia': {'resultado': observacion['resultado'], 'verificado_en': instante},
+        }
+        filas.extend((
+            {**comun, 'clave_evento': f'{interaccion_id}:{rasgo}',
+             'rasgo': rasgo, 'delta': PUNTOS_POR_EVIDENCIA},
+            {**comun, 'clave_evento': f'{interaccion_id}:{opuesto}',
+             'rasgo': opuesto, 'delta': -PUNTOS_POR_EVIDENCIA},
+        ))
+    try:
+        cliente = _cliente_privado()
+        await asyncio.to_thread(lambda: cliente.table('lumi_personalidad_evidencias')
+                                .insert(filas).execute())
+        global _cache_hasta
+        _cache_hasta = 0.0
+        print(f'[PERSONALIDAD] Evidencias biográficas verificadas: {len(verificadas)}')
+        return len(verificadas)
+    except Exception as error:
+        print(f'[PERSONALIDAD] Evidencia biográfica no guardada ({type(error).__name__})')
+        return 0
+
 async def procesar_personalidad_del_turno(data: dict, origen: str,
-                                         observacion_historica: dict | None = None) -> None:
+                                         observacion_historica: dict | None = None,
+                                         fuentes_biograficas: str = "",
+                                         info_biografica: dict | None = None,
+                                         respuesta_externa: str = "") -> None:
     """Funciona en segundo plano; fallo en perfil nunca interrumpe conversación."""
     if not personalidad_habilitada():
         return
@@ -218,3 +266,8 @@ async def procesar_personalidad_del_turno(data: dict, origen: str,
         data.get("decision_personalidad"), origen, interaccion_id)
     if observacion_historica is not None:
         await registrar_observacion_historica(observacion_historica, interaccion_id, decision_id)
+    if info_biografica is not None:
+        await registrar_evidencias_biograficas(
+            fuentes_biograficas, respuesta_externa, info_biografica,
+            interaccion_id, decision_id,
+        )

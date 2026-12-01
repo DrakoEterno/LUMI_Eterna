@@ -1165,6 +1165,7 @@ async def procesar_estimulo_multimodal(texto: str, origen="telegram", media_byte
             print(f"[BIOGRAFIA] {revision_biografica_info}")
         except Exception as error:
             revision_biografica = "[REVISION BIOGRAFICA FALLIDA: sin consulta verificable. No inventes recuerdos.]"
+            revision_biografica_info = {"leidos": 0, "mostrados": 0, "completa": False, "errores": 1, "meses": 0}
             print(f"[BIOGRAFIA] No disponible: {type(error).__name__}")
 
     # Cargar Guardrails y Restricciones Activas de Auditoría desde Supabase
@@ -1380,7 +1381,9 @@ Responde únicamente en formato JSON válido para la precesión:
     )
     if personalidad_habilitada():
         asyncio.create_task(procesar_personalidad_del_turno(
-            data, origen, observacion_personalidad
+            data, origen, observacion_personalidad,
+            revision_biografica, revision_biografica_info,
+            data.get("respuesta_externa", "") if respuesta_json_valida else "",
         ))
 
     if autonomia_habilitada() and not isinstance(data.get("objetivo_nuevo"), dict):
