@@ -317,23 +317,6 @@ async function send() {
   }
 }
 
-function navSelected(id) {
-  document.querySelectorAll('.nav button').forEach(button =>
-    button.classList.toggle('selected', button.id === id));
-}
-$('nav-core').onclick = () => {
-  navSelected('nav-core');
-  document.querySelector('.center').scrollIntoView({behavior: 'smooth', block: 'start'});
-};
-$('nav-chat').onclick = () => {
-  navSelected('nav-chat');
-  $('input').focus();
-  document.querySelector('.chat').scrollIntoView({behavior: 'smooth', block: 'start'});
-};
-$('nav-stream').onclick = () => {
-  navSelected('nav-stream');
-  $('monologue-card').scrollIntoView({behavior: 'smooth', block: 'center'});
-};
 $('speak-stream').onclick = () => speak(monologueText, $('speak-stream'));
 $('send').onclick = send;
 $('input').addEventListener('input', updateCount);
