@@ -7,88 +7,64 @@ let refreshing = false;
 let refreshingPersonality = false;
 
 function drawPersonalityRadar(traits) {
+  // Comparación de evidencias, no polígono de rasgos que parezcan excluyentes.
   const canvas = $('personality-radar');
   const ctx = canvas.getContext('2d');
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const w = canvas.clientWidth || 250, h = 230;
-  canvas.width = Math.round(w * ratio);
-  canvas.height = Math.round(h * ratio);
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  const cx = w / 2, cy = h / 2, radius = Math.min(w * .39, 88);
-  const n = traits.length;
-  const angle = i => -Math.PI / 2 + (i * 2 * Math.PI / Math.max(3, n));
-  const point = (i, fraction) => [cx + Math.cos(angle(i)) * radius * fraction,
-                                   cy + Math.sin(angle(i)) * radius * fraction];
-  ctx.lineWidth = 1;
-  // Con cero, uno o dos rasgos aún no hay polígono: solo la retícula.
-  const axes = Math.max(3, n);
-  for (const fraction of [.25, .5, .75, 1]) {
-    ctx.beginPath();
-    for (let i = 0; i < axes; i++) {
-      const [x, y] = point(i, fraction);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.strokeStyle = fraction === 1 ? '#37b4ca8c' : '#24627a80';
-    ctx.stroke();
-  }
-  for (let i = 0; i < axes; i++) {
-    const [x, y] = point(i, 1);
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y);
-    ctx.strokeStyle = '#255d7080'; ctx.stroke();
-  }
-  if (!n) {
-    ctx.font = '12px Segoe UI, sans-serif'; ctx.fillStyle = '#70c4d6';
-    ctx.textAlign = 'center'; ctx.fillText('SIN RASGOS', cx, cy - 6);
-    ctx.font = '10px Segoe UI, sans-serif';
-    ctx.fillText('AÚN DESBLOQUEADOS', cx, cy + 11);
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0); ctx.clearRect(0, 0, w, h);
+  const shown = traits.slice(0, 8);
+  ctx.textAlign = 'left'; ctx.font = '11px Segoe UI, sans-serif';
+  ctx.fillStyle = '#90dbe6';
+  ctx.fillText('EVIDENCIAS POSITIVAS · TOTAL HISTÓRICO', 7, 18);
+  if (!shown.length) {
+    ctx.textAlign = 'center'; ctx.fillText('SIN ACTOS VERIFICADOS', w / 2, h / 2);
     return;
   }
-  ctx.beginPath();
-  for (let i = 0; i < n; i++) {
-    const [x, y] = point(i, traits[i].puntuacion / 100);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  }
-  if (n > 2) ctx.closePath();
-  ctx.fillStyle = '#35f0f336';
-  if (n > 2) ctx.fill();
-  ctx.strokeStyle = '#42f6ff';ctx.lineWidth = 2.2;
-  ctx.shadowBlur = 12;ctx.shadowColor = '#0df5fc';ctx.stroke();ctx.shadowBlur = 0;
-  for (let i = 0; i < n; i++) {
-    const [x, y] = point(i, traits[i].puntuacion / 100);
-    ctx.beginPath();ctx.arc(x, y, 3.3, 0, 2 * Math.PI);
-    ctx.fillStyle = '#baffff';ctx.fill();
-    const [lx, ly] = point(i, 1.13);
-    ctx.font = 'bold 10px Segoe UI, sans-serif';ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), lx, ly + 4);
-  }
+  const max = Math.max(1, ...shown.map(t => Number(t.puntuacion) || 0));
+  shown.forEach((item, i) => {
+    const y = 33 + i * 24;
+    const value = Math.max(0, Number(item.puntuacion) || 0);
+    const label = String(item.nombre || item.clave).slice(0, 17);
+    ctx.font = '10px Segoe UI, sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#c1eaf2';
+    ctx.fillText(label, 7, y);
+    ctx.textAlign = 'right'; ctx.fillText(String(value), w - 7, y);
+    ctx.fillStyle = '#163d4b';ctx.fillRect(7, y + 4, w - 14, 5);
+    ctx.fillStyle = item.activo ? '#51ebdf' : '#569bac';
+    ctx.fillRect(7, y + 4, (w - 14) * value / max, 5);
+  });
+  ctx.font = '9px Segoe UI, sans-serif';ctx.textAlign = 'left';ctx.fillStyle = '#77aeba';
+  ctx.fillText('Escala relativa al mayor total · sin límite de 100', 7, h - 4);
 }
 
 function paintPersonality(data) {
   const traits = Array.isArray(data?.rasgos) ? data.rasgos.filter(item =>
     typeof item?.clave === 'string' && Number.isFinite(Number(item.puntuacion))
   ) : [];
-  $('personality-count').textContent = traits.length + ' ACTIVOS';
+  const active = traits.filter(t => t.activo).length;
+  $('personality-count').textContent = active + ' ACTIVOS';
   const notes = {
-    desactivado: 'Módulo preparado, pendiente de ejecutar el SQL y activar el interruptor.',
-    sin_conexion: 'Sin conexión verificada a las tablas de personalidad.',
-    en_incubacion: 'Las elecciones se registran; ningún rasgo reúne aún pruebas suficientes.',
-    activo: 'Cada eje representa un rasgo desbloqueado mediante evidencias verificadas.',
+    desactivado: 'Módulo de personalidad desactivado.',
+    sin_conexion: 'Sin conexión verificada a las evidencias de personalidad.',
+    en_incubacion: 'Se muestran también los rasgos en formación: cada acto distinto suma a su propio rasgo.',
+    sin_evidencias: 'Todavía no hay actos verificados.',
+    activo: 'Puntos históricos acumulativos, sin penalizar el rasgo opuesto. La barra muestra proporción relativa.',
+    parcial: 'Hay más de 10.000 evidencias. Lectura parcial; no considerar los totales definitivos.'
   };
-  $('personality-note').textContent = notes[data?.estado] ||
-    'Pendiente de comprobar las evidencias de personalidad.';
-  const list = $('personality-traits'); list.replaceChildren();
+  $('personality-note').textContent = notes[data?.estado] || 'Resultados de evidencias verificadas.';
+  const list = $('personality-traits');list.replaceChildren();
+  const max = Math.max(1, ...traits.map(t => Math.max(0, Number(t.puntuacion) || 0)));
   traits.forEach((item, i) => {
-    const points = Math.max(0, Math.min(100, Number(item.puntuacion)));
+    const points = Math.max(0, Number(item.puntuacion) || 0);
     const row = document.createElement('div');row.className = 'personality-trait';
     const name = document.createElement('span');
-    name.textContent = `${i + 1}. ${item.nombre || item.clave}`;
-    const score = document.createElement('strong');score.textContent = `${points}/100`;
+    name.textContent = `${i + 1}. ${item.nombre || item.clave}${item.activo ? ' ✦' : ' · en formación'}`;
+    const score = document.createElement('strong');score.textContent = `${points} pts`;
     const track = document.createElement('div');track.className = 'personality-track';
-    const fill = document.createElement('i');fill.style.width = `${points}%`;
+    const fill = document.createElement('i');fill.style.width = `${100 * points / max}%`;
     track.append(fill);row.append(name, score, track);
-    row.title = `${item.apoyos || 0} evidencias · ${item.dias || 0} días`;
+    row.title = `${item.apoyos || 0} actos diferentes · ${item.dias || 0} días · ${item.recientes_30d || 0} puntos en 30 días`;
     list.append(row);
   });
   drawPersonalityRadar(traits);

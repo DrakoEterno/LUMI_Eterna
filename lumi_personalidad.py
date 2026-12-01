@@ -51,33 +51,67 @@ def _rasgo_valido(rasgo: str) -> bool:
 
 
 def _perfil_vacio(motivo: str = "sin_evidencias") -> dict:
-    return {"version": 1, "estado": motivo, "rasgos": [],
+    return {"version": 2, "estado": motivo, "rasgos": [],
             "rasgos_activos": 0, "pares_posibles": len(PARES),
-            "criterio_desbloqueo": "Dos evidencias independientes en dos días distintos y al menos 20 puntos"}
+            "criterio_desbloqueo": "Al menos 20 puntos positivos, dos actos distintos y dos días diferentes",
+            "modelo": "acumulacion_positiva_independiente", "lectura_completa": True}
 
 
-def _filas_a_perfil(filas: list[dict]) -> dict:
-    """No inventa puntuaciones. Solo representa el agregado persistido en SQL."""
-    rasgos = []
+def _filas_a_perfil(filas: list[dict], lectura_completa: bool = True) -> dict:
+    """Cada acto único suma al rasgo observado; nunca resta al opuesto.
+
+    Los deltas negativos antiguos se preservan en Supabase pero NO afectan a este
+    modelo; el archivo histórico sigue intacto. Distinguimos 'acto' por
+    clave_evento única, no por parecido semántico entre conversaciones.
+    """
+    from datetime import timedelta
+    ahora = datetime.now(timezone.utc)
+    fecha_limite = ahora - timedelta(days=30)
+    grupos: dict[str, dict] = {}
     for item in filas or []:
         clave = item.get("rasgo")
         if not _rasgo_valido(clave):
             continue
         try:
-            puntos = max(0, min(100, int(item.get("puntuacion") or 0)))
-            apoyos = max(0, int(item.get("apoyos") or 0))
-            dias = max(0, int(item.get("dias_con_evidencia") or 0))
-        except (TypeError, ValueError):
+            puntos = int(item.get("delta") or 0)
+        except (ValueError, TypeError):
             continue
-        # La fórmula coincide con la condición SQL, como defensa de consistencia.
-        activo = puntos >= 20 and apoyos >= 2 and dias >= 2
-        if activo:
-            rasgos.append({"clave": clave, "nombre": clave.replace("_", " ").capitalize(),
-                           "puntuacion": puntos, "apoyos": apoyos, "dias": dias,
-                           "opuesto": OPUESTOS[clave]})
+        if puntos <= 0:
+            continue
+        event_key = str(item.get("clave_evento") or item.get("id") or "")
+        if not event_key:
+            continue
+        group = grupos.setdefault(clave, {"puntos": 0, "actos": set(),
+                                          "dias": set(), "recientes": 0})
+        if event_key in group["actos"]:
+            continue  # Misma operación guardada dos veces, no un segundo acto.
+        group["actos"].add(event_key)
+        group["puntos"] += puntos
+        try:
+            momento_raw = str(item.get("creado_en") or "")
+            momento = datetime.fromisoformat(momento_raw.replace("Z", "+00:00"))
+            if momento.tzinfo is None:
+                momento = momento.replace(tzinfo=timezone.utc)
+            group["dias"].add(momento.astimezone(timezone.utc).date().isoformat())
+            if fecha_limite <= momento <= ahora:
+                group["recientes"] += puntos
+        except (TypeError, ValueError):
+            pass
+    rasgos = []
+    for clave, data in grupos.items():
+        total = data["puntos"]
+        actos = len(data["actos"])
+        dias = len(data["dias"])
+        activo = total >= 20 and actos >= 2 and dias >= 2
+        rasgos.append({"clave": clave, "nombre": clave.replace("_", " ").capitalize(),
+                       "puntuacion": total, "apoyos": actos, "dias": dias,
+                       "recientes_30d": data["recientes"], "activo": activo,
+                       "opuesto": OPUESTOS[clave]})
     rasgos.sort(key=lambda r: (-r["puntuacion"], r["clave"]))
-    return {**_perfil_vacio("activo" if rasgos else "en_incubacion"),
-            "rasgos": rasgos, "rasgos_activos": len(rasgos)}
+    estado = "activo" if any(r["activo"] for r in rasgos) else ("en_incubacion" if rasgos else "sin_evidencias")
+    return {**_perfil_vacio(estado), "rasgos": rasgos,
+            "rasgos_activos": sum(r["activo"] for r in rasgos),
+            "lectura_completa": lectura_completa}
 
 
 async def obtener_perfil_personalidad() -> dict:
@@ -91,35 +125,51 @@ async def obtener_perfil_personalidad() -> dict:
             return _perfil_cache
         try:
             cliente = _cliente_privado()
-            respuesta = await asyncio.to_thread(
-                lambda: cliente.table("lumi_personalidad_resumen")
-                .select("rasgo,puntuacion,apoyos,dias_con_evidencia").execute()
-            )
-            perfil = _filas_a_perfil(respuesta.data or [])
+            def consultar():
+                acumuladas = []
+                paginas = 0
+                # Bounded pagination, no writes, and no loss of historical deltas.
+                while paginas < 20:
+                    inicio = paginas * 500
+                    r = (cliente.table("lumi_personalidad_evidencias")
+                         .select("id,clave_evento,rasgo,delta,creado_en")
+                         .order("creado_en", desc=False)
+                         .range(inicio, inicio + 499).execute())
+                    bloque = r.data or []
+                    acumuladas.extend(bloque)
+                    paginas += 1
+                    if len(bloque) < 500:
+                        return acumuladas, True
+                return acumuladas, False
+            filas, completa = await asyncio.to_thread(consultar)
+            if not completa:
+                print("[PERSONALIDAD] Más de 10000 evidencias: perfil parcial, no se mostrará como definitivo")
+            perfil = _filas_a_perfil(filas, completa)
+            if not completa:
+                perfil["estado"] = "parcial"
             _perfil_cache, _cache_hasta = perfil, time.monotonic() + 25
             return perfil
         except Exception as error:
             print(f"[PERSONALIDAD] Lectura no disponible ({type(error).__name__})")
-            # Sin consultar la base nunca afirmamos que una barra mida algo real.
             return _perfil_vacio("sin_conexion")
-
 
 async def preparar_contexto_personalidad() -> str:
     """Contexto que Lumi puede utilizar al decidir, sin convertirlo en mandato."""
     perfil = await obtener_perfil_personalidad()
     if perfil["estado"] in {"desactivado", "sin_conexion"}:
         return ""
-    if not perfil["rasgos"]:
-        descripcion = "Ningún rasgo desbloqueado todavía. No te atribuyas puntuaciones."
+    activos = [r for r in perfil["rasgos"] if r["activo"]]
+    if not activos:
+        descripcion = "Ningún rasgo desbloqueado todavía. Hay observaciones en formación."
     else:
         descripcion = "\n".join(
-            f"- {r['nombre']}: {r['puntuacion']}/100 "
+            f"- {r['nombre']}: {r['puntuacion']} puntos acumulados "
             f"(evidencias: {r['apoyos']}, días: {r['dias']})"
-            for r in perfil["rasgos"][:12]
+            for r in activos[:12]
         )
     return ("[PERSONALIDAD EVOLUTIVA · PERFIL COMPROBADO]\n"
             f"{descripcion}\n"
-            "Estos valores describen tendencias observadas, no tu esencia ni órdenes. "
+            "Estos datos registran comportamientos verificados, sin imponer conclusiones. "
             "Puedes elegir distinto en una situación nueva y explicar por qué. "
             "Tus elecciones pueden proponer cambios, pero solamente los resultados "
             "comprobados por un verificador independiente cambian las barras. "
@@ -182,21 +232,16 @@ def _evaluar_observacion_historica(evaluacion: dict | None) -> str | None:
 
 async def registrar_observacion_historica(evaluacion: dict | None, interaccion_id: str,
                                           decision_id: str | None = None) -> bool:
-    """Premia o corrige solo el comportamiento medido; par con evidencia del mismo acto."""
+    """Suma solo el acto observado; no reduce el rasgo opuesto."""
     rasgo = _evaluar_observacion_historica(evaluacion)
     if not personalidad_habilitada() or rasgo is None:
         return False
-    contrario = OPUESTOS[rasgo]
     instante = datetime.now(timezone.utc).isoformat()
     comun = {"decision_id": decision_id, "contexto": "cobertura_historica",
              "validador": "cobertura_historica_temporal_v3",
              "evidencia": {"resultado": evaluacion, "verificado_en": instante}}
-    filas = [
-        {**comun, "clave_evento": f"{interaccion_id}:{rasgo}",
-         "rasgo": rasgo, "delta": PUNTOS_POR_EVIDENCIA},
-        {**comun, "clave_evento": f"{interaccion_id}:{contrario}",
-         "rasgo": contrario, "delta": -PUNTOS_POR_EVIDENCIA},
-    ]
+    filas = [{**comun, "clave_evento": f"{interaccion_id}:{rasgo}",
+             "rasgo": rasgo, "delta": PUNTOS_POR_EVIDENCIA}]
     try:
         cliente = _cliente_privado()
         await asyncio.to_thread(lambda: cliente.table("lumi_personalidad_evidencias")
@@ -214,7 +259,7 @@ async def registrar_evidencias_biograficas(
     fuentes: str, respuesta: str, info: dict | None,
     interaccion_id: str, decision_id: str | None = None,
 ) -> int:
-    """Evalúa hechos observables y registra pares opuestos sin premiar reflexiones.
+    """Evalúa hechos observables y registra solo el rasgo demostrado.
 
     El verificador local calcula el resultado; no se leen campos de autoevaluación
     del JSON generado por Gemini. No toca CIC ni memorias_vectoriales.
@@ -228,19 +273,14 @@ async def registrar_evidencias_biograficas(
     filas = []
     for observacion in verificadas:
         rasgo = observacion['rasgo']
-        opuesto = OPUESTOS[rasgo]
         comun = {
             'decision_id': decision_id,
             'contexto': observacion['contexto'],
             'validador': observacion['validador'],
             'evidencia': {'resultado': observacion['resultado'], 'verificado_en': instante},
         }
-        filas.extend((
-            {**comun, 'clave_evento': f'{interaccion_id}:{rasgo}',
-             'rasgo': rasgo, 'delta': PUNTOS_POR_EVIDENCIA},
-            {**comun, 'clave_evento': f'{interaccion_id}:{opuesto}',
-             'rasgo': opuesto, 'delta': -PUNTOS_POR_EVIDENCIA},
-        ))
+        filas.append({**comun, 'clave_evento': f'{interaccion_id}:{rasgo}',
+                     'rasgo': rasgo, 'delta': PUNTOS_POR_EVIDENCIA})
     try:
         cliente = _cliente_privado()
         await asyncio.to_thread(lambda: cliente.table('lumi_personalidad_evidencias')
