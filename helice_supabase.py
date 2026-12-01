@@ -866,7 +866,48 @@ def _formatear_fecha_bd(fecha) -> str | None:
     except (ValueError, TypeError, OverflowError):
         return None
 
+async def recuperar_memorias_por_fecha(estimulo: str, limite: int = 30) -> str | None:
+    """Recupera recuerdos de ayer por fecha real de BD, sin depender de embeddings.
+
+    Devuelve None para preguntas que no mencionan ayer o cuando falla la
+    consulta, conservando el comportamiento semántico previo como alternativa.
+    """
+    if not isinstance(estimulo, str) or not re.search(r"\b(ayer|anoche)\b", estimulo, re.I):
+        return None
+    from datetime import timedelta
+    ahora_local = datetime.now(ZoneInfo(ZONA_HORARIA_DRAKO))
+    dia = ahora_local.date() - timedelta(days=1)
+    inicio = datetime.combine(dia, datetime.min.time(), tzinfo=ZoneInfo(ZONA_HORARIA_DRAKO))
+    fin = inicio + timedelta(days=1)
+    try:
+        def _consulta():
+            return (supabase.table("memorias_vectoriales")
+                    .select("id,created_at,contenido")
+                    .gte("created_at", inicio.astimezone(timezone.utc).isoformat())
+                    .lt("created_at", fin.astimezone(timezone.utc).isoformat())
+                    .order("created_at", desc=True).limit(limite).execute())
+        resultado = await asyncio.to_thread(_consulta)
+        filas = list(getattr(resultado, "data", None) or [])
+        if not filas:
+            return None
+        filas.reverse()
+        recuerdos = []
+        for fila in filas:
+            fecha = _formatear_fecha_bd(fila.get("created_at")) or "sin_fecha"
+            contenido = str(fila.get("contenido") or "")[:900]
+            recuerdos.append(f"[Fecha BD: {fecha}] {contenido}")
+        print(f"[MEMORIA CRONOLOGICA]: recuperados {len(recuerdos)} recuerdos de ayer")
+        return "\n---\n".join(recuerdos)
+    except Exception as e:
+        print(f"[MEMORIA CRONOLOGICA]: fallo en consulta: {type(e).__name__}: {e}")
+        return None
+
+
 async def recuperar_memorias_hipocampo(estimulo: str, limite=5, fechas_verificadas=False) -> str:
+    # Consultas de ayer: primero registros fechados, sin embeddings aleatorios.
+    recuerdos_fechados = await recuperar_memorias_por_fecha(estimulo)
+    if recuerdos_fechados:
+        return recuerdos_fechados
     vec = await generar_embedding(estimulo)
     async def _op_recuperar():
         res = supabase.rpc("buscar_memorias_semanticas", {
