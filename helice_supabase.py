@@ -36,6 +36,7 @@ from lumi_personalidad import (
     obtener_perfil_personalidad,
 )
 from lumi_identidad import identidad_lumi
+from lumi_biografia import pide_revision_biografica, revisar_supabase
 
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse, Response
 from supabase import create_client
@@ -1153,6 +1154,19 @@ async def procesar_estimulo_multimodal(texto: str, origen="telegram", media_byte
         fechas_verificadas=consulta_historica,
     )
     
+    # La revisión completa es bajo demanda, sin escrituras ni cargas masivas
+    # permanentes. Si falla, el hipocampo habitual continúa funcionando.
+    revision_biografica = ""
+    revision_biografica_info = None
+    if (_opcion_activa("LUMI_REVISION_BIOGRAFICA_ENABLED")
+            and pide_revision_biografica(texto)):
+        try:
+            revision_biografica, revision_biografica_info = await revisar_supabase(supabase)
+            print(f"[BIOGRAFIA] {revision_biografica_info}")
+        except Exception as error:
+            revision_biografica = "[REVISION BIOGRAFICA FALLIDA: sin consulta verificable. No inventes recuerdos.]"
+            print(f"[BIOGRAFIA] No disponible: {type(error).__name__}")
+
     # Cargar Guardrails y Restricciones Activas de Auditoría desde Supabase
     guardrails_activos = await obtener_guardrails_activos(limite=5)
 
@@ -1227,6 +1241,8 @@ MEMORIA DE TRABAJO (RAM):
 {ram_cognitiva.obtener_contexto()}
 RECUERDOS SEMÁNTICOS (HIPOCAMPO):
 {recuerdos_vectoriales}
+
+{revision_biografica}
 
 [HISTORIAL DE AUDITORÍA Y GUARDRAILS DE COMPORTAMIENTO (RESTRICCIONES OPERATIVAS PASADAS)]:
 {guardrails_activos}
@@ -1352,11 +1368,15 @@ Responde únicamente en formato JSON válido para la precesión:
     # Por ahora el único verificador automático disponible es la cobertura
     # temporal de consultas históricas amplias; otras decisiones se registran
     # como pendientes y esperan un verificador real.
+    # Observación objetiva de cobertura histórica, también tras revisión
+    # biográfica. La reflexión por sí sola NO asigna rasgos ni puntos.
+    fuentes_para_verificar = (revision_biografica if revision_biografica_info
+                             and revision_biografica_info.get("mostrados") else recuerdos_vectoriales)
     observacion_personalidad = (
         evaluar_cobertura_historica(
-            recuerdos_vectoriales,
+            fuentes_para_verificar,
             data.get("respuesta_externa", "") if respuesta_json_valida else "",
-        ) if consulta_historica and respuesta_json_valida else None
+        ) if (consulta_historica or revision_biografica_info) and respuesta_json_valida else None
     )
     if personalidad_habilitada():
         asyncio.create_task(procesar_personalidad_del_turno(
