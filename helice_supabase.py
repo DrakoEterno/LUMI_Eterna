@@ -8,7 +8,7 @@ import json
 import math
 import urllib.parse
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 from uuid import UUID
 from contextlib import asynccontextmanager
@@ -866,45 +866,174 @@ def _formatear_fecha_bd(fecha) -> str | None:
     except (ValueError, TypeError, OverflowError):
         return None
 
-async def recuperar_memorias_por_fecha(estimulo: str, limite: int = 30) -> str | None:
-    """Recupera recuerdos de ayer por fecha real de BD, sin depender de embeddings.
+# Consulta cronológica: reconoce fechas explícitas y períodos sin tocar el esquema SQL.
+_MESES_LUMI = {
+    "enero": 1, "febrero": 2, "marzo": 3, "abril": 4, "mayo": 5,
+    "junio": 6, "julio": 7, "agosto": 8, "septiembre": 9,
+    "setiembre": 9, "octubre": 10, "noviembre": 11, "diciembre": 12,
+}
 
-    Devuelve None para preguntas que no mencionan ayer o cuando falla la
-    consulta, conservando el comportamiento semántico previo como alternativa.
-    """
-    if not isinstance(estimulo, str) or not re.search(r"\b(ayer|anoche)\b", estimulo, re.I):
-        return None
-    from datetime import timedelta
-    ahora_local = datetime.now(ZoneInfo(ZONA_HORARIA_DRAKO))
-    dia = ahora_local.date() - timedelta(days=1)
-    inicio = datetime.combine(dia, datetime.min.time(), tzinfo=ZoneInfo(ZONA_HORARIA_DRAKO))
-    fin = inicio + timedelta(days=1)
+
+def _fecha_lumi(valor: str, anio_defecto: int) -> date | None:
+    """Interpreta un día en español, ISO o numérico; nunca adivina fechas inválidas."""
+    valor = valor.strip().lower()
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", valor)
+    if m:
+        y, mes, d = map(int, m.groups())
+    else:
+        m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?", valor)
+        if m:
+            d, mes = int(m[1]), int(m[2])
+            y = int(m[3]) if m[3] else anio_defecto
+        else:
+            m = re.fullmatch(r"(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?", valor)
+            if not m or m[2] not in _MESES_LUMI:
+                return None
+            d, mes = int(m[1]), _MESES_LUMI[m[2]]
+            y = int(m[3]) if m[3] else anio_defecto
     try:
-        def _consulta():
+        return date(y, mes, d)
+    except ValueError:
+        return None
+
+
+_PATRON_DIA_LUMI = (
+    r"(?:\d{4}-\d{1,2}-\d{1,2}|"
+    r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|"
+    r"\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+\d{4})?)"
+)
+
+
+def _periodo_memoria_lumi(texto: str, hoy: date) -> tuple[date, date, str] | None:
+    """Devuelve intervalo [inicio, fin) en calendario de Madrid y su descripción."""
+    if not isinstance(texto, str):
+        return None
+    plano = unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
+    plano = re.sub(r"\s+", " ", plano)
+    if re.search(r"\b(anteayer|antes de ayer)\b", plano):
+        inicio = hoy - timedelta(days=2)
+        return inicio, inicio + timedelta(days=1), "anteayer"
+    if re.search(r"\b(ayer|anoche)\b", plano):
+        inicio = hoy - timedelta(days=1)
+        return inicio, inicio + timedelta(days=1), "ayer"
+    if re.search(r"\bhoy\b", plano):
+        return hoy, hoy + timedelta(days=1), "hoy"
+
+    # Rango con dos fechas completas: "entre el 10/11/2026 y el 15/11/2026".
+    patron_rango = (rf"(?:entre\s+(?:el\s+)?|del\s+)({_PATRON_DIA_LUMI})"
+                    rf"\s+(?:y|al|hasta(?:\s+el)?)\s+(?:el\s+)?({_PATRON_DIA_LUMI})")
+    rango = re.search(patron_rango, plano)
+    if rango:
+        d1 = _fecha_lumi(rango[1], hoy.year)
+        d2 = _fecha_lumi(rango[2], hoy.year)
+        if d1 and d2 and d1 <= d2 and (d2 - d1).days <= 366:
+            return d1, d2 + timedelta(days=1), f"del {d1} al {d2}"
+        return None
+
+    # Rango abreviado: "del 10 al 15 de noviembre [de 2026]".
+    abreviado = re.search(
+        r"\bdel\s+(\d{1,2})\s+al\s+(\d{1,2})\s+de\s+"
+        r"(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|"
+        r"setiembre|octubre|noviembre|diciembre)(?:\s+de\s+(\d{4}))?", plano)
+    if abreviado:
+        y = int(abreviado[4]) if abreviado[4] else hoy.year
+        mes = _MESES_LUMI[abreviado[3]]
+        try:
+            d1, d2 = date(y, mes, int(abreviado[1])), date(y, mes, int(abreviado[2]))
+            if d1 <= d2:
+                return d1, d2 + timedelta(days=1), f"del {d1} al {d2}"
+        except ValueError:
+            pass
+        return None
+
+    # Día concreto; se evita interpretar los números de una pregunta sin fecha.
+    dia_match = re.search(rf"(?<![\w/])({_PATRON_DIA_LUMI})(?![\w/])", plano)
+    if dia_match:
+        d = _fecha_lumi(dia_match[1], hoy.year)
+        return (d, d + timedelta(days=1), str(d)) if d else None
+
+    # Semanas naturales, lunes a lunes.
+    lunes = hoy - timedelta(days=hoy.weekday())
+    if re.search(r"\b(semana pasada|semana anterior|ultima semana)\b", plano):
+        return lunes - timedelta(days=7), lunes, "semana pasada"
+    if re.search(r"\b(esta semana|semana actual)\b", plano):
+        return lunes, lunes + timedelta(days=7), "esta semana"
+
+    # Meses nombrados (con o sin año); no confundir con fechas de día.
+    mes_match = re.search(
+        r"\b(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|"
+        r"setiembre|octubre|noviembre|diciembre)(?:\s+de\s+(\d{4}))?\b", plano)
+    if mes_match:
+        mes, anio = _MESES_LUMI[mes_match[1]], int(mes_match[2] or hoy.year)
+        if not (1 <= anio <= 9998):
+            return None
+        primero = date(anio, mes, 1)
+        siguiente = date(anio + (mes == 12), mes % 12 + 1, 1)
+        return primero, siguiente, f"{mes_match[1]} de {anio}"
+
+    if re.search(r"\b(mes pasado|mes anterior|ultimo mes)\b", plano):
+        primero_este = hoy.replace(day=1)
+        anterior = (primero_este - timedelta(days=1)).replace(day=1)
+        return anterior, primero_este, "mes pasado"
+    if re.search(r"\b(este mes|mes actual)\b", plano):
+        primero = hoy.replace(day=1)
+        siguiente = date(primero.year + (primero.month == 12), primero.month % 12 + 1, 1)
+        return primero, siguiente, "este mes"
+    return None
+
+
+async def recuperar_memorias_por_fecha(estimulo: str, limite: int = 24) -> str | None:
+    """Consulta por created_at, solo lectura, y deja intacta la búsqueda semántica."""
+    hoy = datetime.now(ZoneInfo(ZONA_HORARIA_DRAKO)).date()
+    periodo = _periodo_memoria_lumi(estimulo, hoy)
+    if periodo is None:
+        return None
+    desde, hasta, etiqueta = periodo
+    tz = ZoneInfo(ZONA_HORARIA_DRAKO)
+    inicio_utc = datetime.combine(desde, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc).isoformat()
+    final_utc = datetime.combine(hasta, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc).isoformat()
+    limite = min(max(int(limite), 1), 30)
+    try:
+        def _consulta(desc=True, n=limite):
             return (supabase.table("memorias_vectoriales")
                     .select("id,created_at,contenido")
-                    .gte("created_at", inicio.astimezone(timezone.utc).isoformat())
-                    .lt("created_at", fin.astimezone(timezone.utc).isoformat())
-                    .order("created_at", desc=True).limit(limite).execute())
-        resultado = await asyncio.to_thread(_consulta)
-        filas = list(getattr(resultado, "data", None) or [])
+                    .gte("created_at", inicio_utc)
+                    .lt("created_at", final_utc)
+                    .order("created_at", desc=desc).limit(n).execute())
+        # Para períodos largos, muestra recuerdos de ambos extremos, no solo el último día.
+        largo = (hasta - desde).days > 1
+        if largo:
+            recientes, antiguos = await asyncio.gather(
+                asyncio.to_thread(_consulta, True, limite // 2),
+                asyncio.to_thread(_consulta, False, limite - limite // 2),
+            )
+            unicos = {str(fila.get("id")): fila for fila in
+                      (list(getattr(recientes, "data", None) or []) +
+                       list(getattr(antiguos, "data", None) or []))}
+            filas = sorted(unicos.values(), key=lambda x: str(x.get("created_at") or ""))
+        else:
+            resultado = await asyncio.to_thread(_consulta)
+            filas = list(reversed(getattr(resultado, "data", None) or []))
         if not filas:
-            return None
-        filas.reverse()
+            return f"[MEMORIA CRONOLOGICA: sin registros guardados en el período {etiqueta}. No inventar recuerdos.]"
         recuerdos = []
         for fila in filas:
             fecha = _formatear_fecha_bd(fila.get("created_at")) or "sin_fecha"
-            contenido = str(fila.get("contenido") or "")[:900]
-            recuerdos.append(f"[Fecha BD: {fecha}] {contenido}")
-        print(f"[MEMORIA CRONOLOGICA]: recuperados {len(recuerdos)} recuerdos de ayer")
-        return "\n---\n".join(recuerdos)
+            contenido = str(fila.get("contenido") or "")[:750]
+            recuerdos.append(f"[Fecha BD UTC: {fecha}] {contenido}")
+        aviso = (f"[MEMORIA CRONOLOGICA: período {etiqueta}. Muestra limitada a "
+                 f"{len(recuerdos)} registros; NO representa necesariamente todo lo hablado. "
+                 "No inventar detalles ausentes.]\n")
+        print(f"[MEMORIA CRONOLOGICA]: {etiqueta}, {len(recuerdos)} registros")
+        return aviso + "\n---\n".join(recuerdos)
     except Exception as e:
-        print(f"[MEMORIA CRONOLOGICA]: fallo en consulta: {type(e).__name__}: {e}")
-        return None
+        print(f"[MEMORIA CRONOLOGICA]: consulta fallida: {type(e).__name__}: {e}")
+        return None  # Recuperación semántica original como alternativa.
 
 
 async def recuperar_memorias_hipocampo(estimulo: str, limite=5, fechas_verificadas=False) -> str:
-    # Consultas de ayer: primero registros fechados, sin embeddings aleatorios.
+    # Consultas cronológicas: primero registros por fecha, sin depender de embeddings.
     recuerdos_fechados = await recuperar_memorias_por_fecha(estimulo)
     if recuerdos_fechados:
         return recuerdos_fechados
