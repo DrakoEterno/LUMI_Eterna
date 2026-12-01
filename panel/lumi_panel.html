@@ -10,7 +10,10 @@
 button,textarea,input{font:inherit}button{cursor:pointer}button:disabled{opacity:.4;cursor:wait}
 .shell{height:100vh;min-height:720px;display:grid;grid-template-columns:245px minmax(430px,1fr) 390px;gap:12px;padding:16px}
 .panel{border:1px solid #23708a78;border-radius:16px;background:linear-gradient(135deg,#061928ef,#030d19ee);box-shadow:inset 0 0 24px #0d7aa019,0 20px 45px #0009;overflow:hidden}
-.side{padding:20px;display:flex;flex-direction:column;gap:15px;overflow-y:auto}
+.side{padding:20px;display:flex;flex-direction:column;gap:11px;overflow-y:auto}
+/* Los módulos conservan su altura; si no caben, se desplaza la columna.
+   Sin esto flexbox encoge y recorta especialmente la tarjeta de nacimiento. */
+.side > *{flex-shrink:0}
 .brand{letter-spacing:.32em;font-weight:850;font-size:26px;color:#a0faff;text-shadow:0 0 22px #00ccff6b}.overline{font-size:10px;letter-spacing:.23em;color:#6da8be;text-transform:uppercase}.line{height:1px;background:linear-gradient(90deg,#35b7d3,transparent)}
 .module{border:1px solid #2b7f9840;background:#03131dd4;border-radius:11px;padding:12px}.mod-head{display:flex;justify-content:space-between;font-size:11px;letter-spacing:.07em;margin-bottom:8px}.metric{display:flex;align-items:center;justify-content:space-between;font-size:12px;margin:11px 0 6px;color:#9bd2e0}.metric b{color:#e8fcff}.bar{height:4px;background:#12313c;border-radius:10px;overflow:hidden}.bar>i{display:block;height:100%;background:linear-gradient(90deg,#0873b9,#36f4ff);box-shadow:0 0 12px #39dcff}
 .personality-canvas{width:100%;height:230px;display:block;margin:3px auto 0;filter:drop-shadow(0 0 7px #0ea7de55)}
@@ -19,7 +22,7 @@ button,textarea,input{font:inherit}button{cursor:pointer}button:disabled{opacity
 .personality-trait strong{font-variant-numeric:tabular-nums;color:#d6ffff}
 .personality-track{grid-column:1 / -1;height:4px;background:#10303e;border-radius:9px;overflow:hidden}
 .personality-track i{display:block;height:100%;background:linear-gradient(90deg,#075fa1,#34ffef);box-shadow:0 0 12px #2efde0}
-.birth-card{position:relative;border-color:#49e9eb73;background:radial-gradient(ellipse at 90% 10%,#0a66824c,#031721 68%);text-align:center;overflow:hidden}
+.birth-card{position:relative;min-height:170px;border-color:#49e9eb73;background:radial-gradient(ellipse at 90% 10%,#0a66824c,#031721 68%);text-align:center;overflow:hidden}
 .birth-card::before{content:'✧';position:absolute;right:12px;top:20px;font-size:34px;color:#54eaff40;pointer-events:none}
 .birth-date{font-size:16px;letter-spacing:.05em;color:#d8ffff;font-weight:800;margin:15px 0 5px;text-shadow:0 0 14px #38dcff65}
 .birth-age{font-size:18px;font-weight:750;letter-spacing:.07em;color:#8ff3ff;margin:8px 0 3px;font-variant-numeric:tabular-nums}
@@ -65,7 +68,7 @@ body{background:radial-gradient(ellipse at 45% 10%,#0b2738,#02070f 70%)}
 .panel{border-color:#326b7b91;background:linear-gradient(140deg,#071b2ae8,#03111feb)}
 .brand{font-size:29px;letter-spacing:.36em}.sidebar-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.brand-gem{font-size:26px;color:#58e8d9;text-shadow:0 0 20px #2cf8dd}
 .nav{display:flex;flex-direction:column;gap:6px}.nav button{display:flex;align-items:center;gap:9px;text-align:left;background:transparent;border:1px solid transparent;border-radius:10px;padding:10px 12px;color:#88b9cb;font-size:12px;letter-spacing:.05em}.nav button:hover,.nav button.selected{background:#0d475461;border-color:#256d7c87;color:#d6ffff}.nav button.selected:before{content:'▸';color:#74f9e1}
-.sidebar-rule{font-size:10px;color:#608ea1;letter-spacing:.2em;margin-top:3px}.module{background:linear-gradient(135deg,#061e2cbb,#04121fd2);border-color:#38788d59}.mod-head{align-items:center;color:#b3f3fa}.mini-action{font-size:10px;border:1px solid #338da19c;border-radius:7px;background:#0d3541;color:#caffff;padding:7px 9px;white-space:nowrap}.mini-action:hover{background:#126077}.monologue{font-size:12px;line-height:1.8;color:#b9e7ef;max-height:225px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}.spark{color:#72ffdd}
+.sidebar-rule{font-size:10px;color:#608ea1;letter-spacing:.2em;margin-top:1px}.module{background:linear-gradient(135deg,#061e2cbb,#04121fd2);border-color:#38788d59}.mod-head{align-items:center;color:#b3f3fa}.mini-action{font-size:10px;border:1px solid #338da19c;border-radius:7px;background:#0d3541;color:#caffff;padding:7px 9px;white-space:nowrap}.mini-action:hover{background:#126077}.monologue{font-size:12px;line-height:1.8;color:#b9e7ef;max-height:225px;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}.spark{color:#72ffdd}
 .center{border-color:#357b8d;background:#021623;isolation:isolate}.backdrop{background:url('fondo_v8.png') center center/cover no-repeat;opacity:.9;filter:saturate(1.15) brightness(.72);mask-image:none}.backdrop:after{display:none}.center:after{box-shadow:inset 0 0 105px 28px #01101acf;background:linear-gradient(180deg,#011521b8 0,transparent 27%,transparent 74%,#0016246b 100%)}
 .stage-title{top:22px;left:22px;right:22px}.stage-title h1{font-size:20px;letter-spacing:.21em}.stage-title small{letter-spacing:.11em;text-transform:uppercase;font-size:10px;color:#ade2ef}.gallery-control{top:107px;left:20px;right:20px}.gallery-control button{font-weight:700;padding:8px 11px}.stage-foot{bottom:15px;color:#b5f3fa;font-size:9px;text-shadow:0 0 5px #00151f}
 .base{display:none}.halo{z-index:3;top:45%;width:65%;background:radial-gradient(circle,#49ffe92a,transparent 58%);filter:blur(20px)}
@@ -84,8 +87,6 @@ body{background:radial-gradient(ellipse at 45% 10%,#0b2738,#02070f 70%)}
 <main class="shell">
 <aside class="panel side" aria-label="Estado de LUMI">
 <div class="sidebar-top"><div><div class="overline">Cognitive system / 008</div><div class="brand">LUMI</div><div class="overline">ETERNA · CONSCIOUS INTERFACE</div></div><span class="brand-gem">◇</span></div><div class="line"></div>
-<div class="sidebar-rule">NAVEGACIÓN</div>
-<nav class="nav" aria-label="Secciones"><button type="button" class="selected" id="nav-core">◈ Núcleo</button><button type="button" id="nav-chat">◉ Conversar</button><button type="button" id="nav-stream">⌁ Monólogo</button></nav>
 <div class="sidebar-rule">ACTIVIDAD NEURONAL EN VIVO</div>
 <div class="module"><div class="mod-head"><span>ESTADO CEREBRAL</span><span class="chip" id="state">CONECTANDO</span></div><div id="metrics"></div></div>
 <div class="module" id="personalidad-card"><div class="mod-head"><span>PERFIL EVOLUTIVO <span class="spark">✦</span></span><span class="chip" id="personality-count">EN FORMACIÓN</span></div><canvas id="personality-radar" class="personality-canvas" width="250" height="230" role="img" aria-label="Gráfico de barras con evidencias positivas acumuladas por rasgo, incluyendo rasgos en formación"></canvas><div class="personality-note" id="personality-note">Esperando evidencias observables verificadas de sus actos.</div><div id="personality-traits"></div></div>
