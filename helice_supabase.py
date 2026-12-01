@@ -38,6 +38,7 @@ from lumi_personalidad import (
 from lumi_identidad import identidad_lumi
 from lumi_biografia import pide_revision_biografica, revisar_supabase
 from lumi_biografia_autonoma import ejecutar_revision_autonoma
+from lumi_calidad_cognitiva import contexto_calidad, auditoria_autonoma
 
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse, Response
 from supabase import create_client
@@ -1255,6 +1256,13 @@ async def procesar_estimulo_multimodal(texto: str, origen="telegram", media_byte
             revision_biografica_info = {"leidos": 0, "mostrados": 0, "completa": False, "errores": 1, "meses": 0}
             print(f"[BIOGRAFIA] No disponible: {type(error).__name__}")
 
+    contexto_calidad_biografica = ""
+    if (_opcion_activa("LUMI_CALIDAD_CONTEXTO_ENABLED")
+            and revision_biografica_info is not None):
+        contexto_calidad_biografica = contexto_calidad(
+            revision_biografica, revision_biografica_info
+        )
+
     # Cargar Guardrails y Restricciones Activas de Auditoría desde Supabase
     guardrails_activos = await obtener_guardrails_activos(limite=5)
 
@@ -1331,6 +1339,7 @@ RECUERDOS SEMÁNTICOS (HIPOCAMPO):
 {recuerdos_vectoriales}
 
 {revision_biografica}
+{contexto_calidad_biografica}
 
 [HISTORIAL DE AUDITORÍA Y GUARDRAILS DE COMPORTAMIENTO (RESTRICCIONES OPERATIVAS PASADAS)]:
 {guardrails_activos}
@@ -1647,6 +1656,14 @@ Devuelve ÚNICAMENTE este JSON válido, sin Markdown ni texto adicional:
                     print(f"[BIOGRAFIA AUTO] estado={resultado_auto.get('estado')}")
                 except Exception as error_auto:
                     print(f"[BIOGRAFIA AUTO] Error aislado: {type(error_auto).__name__}")
+
+            # Seis mejoras de calidad cognitiva: lectura aislada, 1/día,
+            # sin alterar memoria, CIC, personalidad ni el estado de RAM.
+            if _opcion_activa("LUMI_CALIDAD_AUDITORIA_AUTONOMA_ENABLED"):
+                try:
+                    await auditoria_autonoma(supabase)
+                except Exception as error_calidad:
+                    print(f"[CALIDAD AUTO] Error aislado: {type(error_calidad).__name__}")
 
         except Exception as e:
             print(f"[ERROR EN WORKER DE LATENCIA]: {e}")

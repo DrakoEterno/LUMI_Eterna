@@ -11,6 +11,7 @@ import os
 import re
 import unicodedata
 from collections import defaultdict
+from lumi_calidad_cognitiva import procedencia
 from datetime import datetime, timezone
 
 MAX_REGISTROS = 8000
@@ -101,7 +102,7 @@ async def revisar_supabase(cliente, *, timeout_s: float = 50.0,
         try:
             def obtener():
                 return (cliente.table('memorias_vectoriales')
-                        .select('id,created_at,contenido')
+                        .select('id,created_at,contenido,origen')
                         .order('created_at', desc=False)
                         .range(offset, offset + cantidad - 1).execute())
             respuesta = await asyncio.wait_for(asyncio.to_thread(obtener), timeout=min(5, timeout_s))
@@ -129,7 +130,8 @@ async def revisar_supabase(cliente, *, timeout_s: float = 50.0,
             continue
         fecha_bd = dt.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
         contenido = re.sub(r'[\x00-\x1f]+', ' ', fila['contenido']).strip()[:520]
-        bloques.append(f"[Fecha BD: {fecha_bd}] [id={fila['id']}] {contenido}")
+        tipo_doc = procedencia(fila.get('origen'), contenido)
+        bloques.append(f"[Fecha BD: {fecha_bd}] [id={fila['id']}] [tipo={tipo_doc}] {contenido}")
     aviso = ('REVISION BIOGRAFICA VERIFICABLE (FUENTES DE SUPABASE). '
              f"Registros examinados: {info['leidos']}; meses detectados: {info['meses']}; "
              f"fuentes seleccionadas: {len(bloques)}; revisión completa: {'sí' if completa else 'NO'}; "

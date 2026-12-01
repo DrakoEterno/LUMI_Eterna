@@ -253,7 +253,9 @@ async def ejecutar_revision_autonoma(
             return {'estado': 'fuentes_insuficientes', 'info': info}
         bloques = [bloque for bloque in cuerpo.split('\n---\n')
                    if '[REVISIÓN BIOGRÁFICA AUTÓNOMA' not in bloque
-                   and '[REVISION BIOGRAFICA AUTONOMA' not in bloque]
+                   and '[REVISION BIOGRAFICA AUTONOMA' not in bloque
+                   and '[tipo=sintesis_derivada]' not in bloque
+                   and '[tipo=reflexion_derivada]' not in bloque]
         if len(bloques) < 3:
             return {'estado': 'fuentes_insuficientes', 'info': info}
         fuentes = cabecera + separador + '\n---\n'.join(bloques)
