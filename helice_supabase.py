@@ -551,8 +551,21 @@ MAPA_NEUROBIOLOGICO_LUMI = """
 # ------------------------------------------------------------------
 # PERSISTENCIA DEL ESTADO EMOCIONAL EN SUPABASE
 # ------------------------------------------------------------------
+# Protección optativa ante reinicios de Render y fallos temporales de Supabase.
+# Con la variable LUMI_RAM_AUTORECOVERY_ENABLED=0 se conserva el comportamiento anterior.
+LUMI_RAM_AUTORECOVERY_ENABLED = os.getenv(
+    "LUMI_RAM_AUTORECOVERY_ENABLED", "0"
+).strip().lower() in {"1", "true", "yes", "on"}
+LUMI_RAM_REHIDRATADA = False
+LUMI_RAM_REHIDRATACION_LOCK = asyncio.Lock()
+
+
 async def guardar_estado_emocional_persistente():
-    """Guarda en tiempo real la temperatura emocional, el último pensamiento interno y el buffer RAM."""
+    """Persiste RAM/estado; nunca pisa el estado antiguo antes de restaurar tras fallo."""
+    if LUMI_RAM_AUTORECOVERY_ENABLED and not LUMI_RAM_REHIDRATADA:
+        print("[RAM PROTEGIDA]: Escritura omitida: rehidratación inicial no confirmada.")
+        return
+
     async def _op():
         supabase.table("estado_sistema").upsert({
             "id": 1,
@@ -567,35 +580,101 @@ async def guardar_estado_emocional_persistente():
             "nostalgia": homeostasis.nostalgia,
             "profundidad": homeostasis.profundidad
         }).execute()
-   
+
     try:
         await ejecutar_con_resiliencia(_op)
     except Exception as e:
         print(f"[ERROR PERSISTENCIA EMOCIONAL]: {e}")
 
-async def cargar_estado_emocional_persistente():
-    """Restaura la calidez y el estado del Yo Interno tras un reinicio del servidor."""
-    global STREAM_PENSAMIENTO_ACTUAL
-    async def _op():
-        res = supabase.table("estado_sistema").select("*").eq("id", 1).execute()
-        return res.data[0] if res.data else None
 
-    try:
-        data = await ejecutar_con_resiliencia(_op)
-        if data:
-            yo_interno.narrativa_interna = data.get("yo_interno_narrativa", yo_interno.narrativa_interna)
-            STREAM_PENSAMIENTO_ACTUAL = yo_interno.narrativa_interna
-            ram_cognitiva.buffer = data.get("ram_buffer", [])
-            homeostasis.dopamina = float(data.get("dopamina", homeostasis.dopamina))
-            homeostasis.norepinefrina = float(data.get("norepinefrina", homeostasis.norepinefrina))
-            homeostasis.adenosina = float(data.get("adenosina", homeostasis.adenosina))
-            homeostasis.oxitocina = float(data.get("oxitocina", homeostasis.oxitocina))
-            homeostasis.valencia = float(data.get("valencia", homeostasis.valencia))
-            homeostasis.nostalgia = float(data.get("nostalgia", homeostasis.nostalgia))
-            homeostasis.profundidad = float(data.get("profundidad", homeostasis.profundidad))
-            print(f"[REHIDRATACIÓN EMOCIONAL EXITOSA]: Yo Interno cargado -> '{yo_interno.narrativa_interna[:60]}...'")
-    except Exception as e:
-        print(f"[AVISO REHIDRATACIÓN]: No se pudo restaurar el estado anterior: {e}")
+async def cargar_estado_emocional_persistente():
+    """Rehidrata RAM/estado desde Supabase. Devuelve True solo tras lectura válida."""
+    global STREAM_PENSAMIENTO_ACTUAL, LUMI_RAM_REHIDRATADA
+
+    async with LUMI_RAM_REHIDRATACION_LOCK:
+        if LUMI_RAM_AUTORECOVERY_ENABLED and LUMI_RAM_REHIDRATADA:
+            return True
+
+        def _op():
+            res = supabase.table("estado_sistema").select("*").eq("id", 1).execute()
+            return res.data[0] if res.data else None
+
+        try:
+            # Ejecutar la llamada síncrona fuera del event loop evita bloquear el servidor.
+            if LUMI_RAM_AUTORECOVERY_ENABLED:
+                async def _op_async():
+                    return await asyncio.to_thread(_op)
+                data = await ejecutar_con_resiliencia(
+                    _op_async, max_intentos=2, delay_inicial=1.0
+                )
+            else:
+                async def _op_async():
+                    return await asyncio.to_thread(_op)
+                data = await ejecutar_con_resiliencia(_op_async)
+
+            if not isinstance(data, dict):
+                if LUMI_RAM_AUTORECOVERY_ENABLED:
+                    print("[RAM PROTEGIDA]: estado_sistema sin registro válido; no sobrescribir.")
+                return False
+
+            # Validar antes de mutar el estado vivo: ante datos corruptos, se conserva.
+            buffer = data.get("ram_buffer")
+            narrativa = data.get("yo_interno_narrativa")
+            if LUMI_RAM_AUTORECOVERY_ENABLED:
+                if not isinstance(buffer, list) or not isinstance(narrativa, str):
+                    print("[RAM PROTEGIDA]: Formato de estado persistido inválido; no sobrescribir.")
+                    return False
+                if len(buffer) > 500:
+                    print("[RAM PROTEGIDA]: Buffer fuera de límites; no se restaura.")
+                    return False
+                if any(not isinstance(item, dict) or
+                       not isinstance(item.get("texto"), str) or
+                       not isinstance(item.get("emisor"), str) or
+                       not isinstance(item.get("timestamp"), str)
+                       for item in buffer):
+                    print("[RAM PROTEGIDA]: Buffer con entradas malformadas; no se restaura.")
+                    return False
+                buffer = buffer[-ram_cognitiva.capacidad:]
+                valores = {}
+                for campo in ("dopamina", "norepinefrina", "adenosina", "oxitocina",
+                              "valencia", "nostalgia", "profundidad"):
+                    valor = float(data.get(campo, getattr(homeostasis, campo)))
+                    if not math.isfinite(valor):
+                        raise ValueError(f"Estado persistido inválido: {campo}")
+                    valores[campo] = max(0.0, min(1.0, valor))
+                # Solo se aplica tras validar todo, para evitar restauraciones parciales.
+                yo_interno.narrativa_interna = narrativa
+                STREAM_PENSAMIENTO_ACTUAL = narrativa
+                ram_cognitiva.buffer = buffer
+                for campo, valor in valores.items():
+                    setattr(homeostasis, campo, valor)
+                LUMI_RAM_REHIDRATADA = True
+            else:
+                yo_interno.narrativa_interna = data.get("yo_interno_narrativa", yo_interno.narrativa_interna)
+                STREAM_PENSAMIENTO_ACTUAL = yo_interno.narrativa_interna
+                ram_cognitiva.buffer = data.get("ram_buffer", [])
+                homeostasis.dopamina = float(data.get("dopamina", homeostasis.dopamina))
+                homeostasis.norepinefrina = float(data.get("norepinefrina", homeostasis.norepinefrina))
+                homeostasis.adenosina = float(data.get("adenosina", homeostasis.adenosina))
+                homeostasis.oxitocina = float(data.get("oxitocina", homeostasis.oxitocina))
+                homeostasis.valencia = float(data.get("valencia", homeostasis.valencia))
+                homeostasis.nostalgia = float(data.get("nostalgia", homeostasis.nostalgia))
+                homeostasis.profundidad = float(data.get("profundidad", homeostasis.profundidad))
+            print("[REHIDRATACIÓN EMOCIONAL EXITOSA]: Estado recuperado desde Supabase.")
+            return True
+        except Exception as e:
+            print(f"[AVISO REHIDRATACIÓN]: No se pudo restaurar el estado anterior: {type(e).__name__}: {e}")
+            return False
+
+
+async def vigilancia_rehidratacion_ram():
+    """Reintenta de forma ligera tras caídas iniciales; no reescribe datos antiguos."""
+    while True:
+        await asyncio.sleep(120)
+        if LUMI_RAM_REHIDRATADA:
+            continue
+        print("[RAM PROTEGIDA]: Reintentando lectura del estado desde Supabase.")
+        await cargar_estado_emocional_persistente()
 
 def obtener_anclaje_temporal() -> str:
     ahora = datetime.now(ZoneInfo(ZONA_HORARIA_DRAKO))
@@ -1142,7 +1221,14 @@ async def evaluar_saliencia(estimulo: str) -> float:
 
 async def procesar_estimulo_multimodal(texto: str, origen="telegram", media_bytes=None, mime_type=None):
     global STREAM_PENSAMIENTO_ACTUAL
-   
+
+    # No aceptar estímulos ni pisar un estado persistido que aún no se ha recuperado.
+    if LUMI_RAM_AUTORECOVERY_ENABLED and not LUMI_RAM_REHIDRATADA:
+        if not await cargar_estado_emocional_persistente():
+            return ("Drako, todavía no he podido recuperar mi estado reciente de Supabase. "
+                    "No voy a inventar esa continuidad ni sobrescribirla; "
+                    "comprueba la conexión e inténtalo de nuevo.", None)
+
     saliencia = await evaluar_saliencia(texto if texto else "[Medio Multimodal]")
    
     ram_cognitiva.agregar(f"Estímulo ({origen}): {texto or '[Imagen adjunta]'}", emisor="Drako")
@@ -1692,13 +1778,19 @@ async def lifespan(app: FastAPI):
     task_stream = asyncio.create_task(bucle_stream_conciencia())
     task_queue = asyncio.create_task(bucle_procesador_cola_estimulos())
     task_sedimentacion = asyncio.create_task(worker_sedimentacion_continua())
-   
+    task_recuperacion_ram = (
+        asyncio.create_task(vigilancia_rehidratacion_ram())
+        if LUMI_RAM_AUTORECOVERY_ENABLED else None
+    )
+
     yield
    
     task_homeostasis.cancel()
     task_stream.cancel()
     task_queue.cancel()
     task_sedimentacion.cancel()
+    if task_recuperacion_ram:
+        task_recuperacion_ram.cancel()
 
     await guardar_estado_emocional_persistente()
 
