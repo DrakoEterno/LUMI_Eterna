@@ -37,6 +37,7 @@ from lumi_personalidad import (
 )
 from lumi_identidad import identidad_lumi
 from lumi_biografia import pide_revision_biografica, revisar_supabase
+from lumi_biografia_autonoma import ejecutar_revision_autonoma
 
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse, Response
 from supabase import create_client
@@ -1633,6 +1634,19 @@ Devuelve ÚNICAMENTE este JSON válido, sin Markdown ni texto adicional:
                             supabase.table("latentstream").update({"processed": True}).eq("id", item["id"]).execute()
 
             await ejecutar_con_resiliencia(_op_procesar_latentes)
+
+            # Revisión biográfica autónoma opcional, con un máximo de una síntesis/día.
+            # Los fallos no interrumpen la sedimentación original.
+            if (_opcion_activa("LUMI_REVISION_BIOGRAFICA_ENABLED")
+                    and _opcion_activa("LUMI_BIOGRAFIA_AUTONOMA_ENABLED")):
+                try:
+                    resultado_auto = await ejecutar_revision_autonoma(
+                        supabase, generar_gemini, guardar_memoria_vectorial,
+                        registrar_cic=registrar_resultado_cic,
+                    )
+                    print(f"[BIOGRAFIA AUTO] estado={resultado_auto.get('estado')}")
+                except Exception as error_auto:
+                    print(f"[BIOGRAFIA AUTO] Error aislado: {type(error_auto).__name__}")
 
         except Exception as e:
             print(f"[ERROR EN WORKER DE LATENCIA]: {e}")
